@@ -23,9 +23,10 @@
 2. AkshareFetcher (Priority 1) - 来自 akshare 库
 3. PytdxFetcher (Priority 2) - 来自 pytdx 库（通达信）
 4. TushareFetcher (Priority 2) - 来自 tushare 库（不可用）
-5. BaostockFetcher (Priority 3) - 来自 baostock 库
-6. YfinanceFetcher (Priority 4) - 来自 yfinance 库
-7. LongbridgeFetcher (Priority 5) - 长桥 OpenAPI（美股/港股兜底）
+5. AstockdataFetcher (Priority 3) - a-stock-data V3.1 直连 HTTP/TCP
+6. BaostockFetcher (Priority 3) - 来自 baostock 库
+7. YfinanceFetcher (Priority 4) - 来自 yfinance 库
+8. LongbridgeFetcher (Priority 5) - 长桥 OpenAPI（美股/港股兜底）
 
 提示：优先级数字越小越优先，同优先级按初始化顺序排列
 """
@@ -36,6 +37,7 @@ from .tencent_fetcher import TencentFetcher
 from .akshare_fetcher import AkshareFetcher, is_hk_stock_code
 from .tushare_fetcher import TushareFetcher
 from .pytdx_fetcher import PytdxFetcher
+from .astockdata import AstockdataFetcher
 from .baostock_fetcher import BaostockFetcher
 from .yfinance_fetcher import YfinanceFetcher
 from .longbridge_fetcher import LongbridgeFetcher
@@ -51,6 +53,7 @@ __all__ = [
     'AkshareFetcher',
     'TushareFetcher',
     'PytdxFetcher',
+    'AstockdataFetcher',
     'BaostockFetcher',
     'YfinanceFetcher',
     'LongbridgeFetcher',

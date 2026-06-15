@@ -1277,7 +1277,16 @@ def _install_alphasift(config: Config) -> Dict[str, Any]:
             _purge_alphasift_modules()
             importlib.invalidate_caches()
             completed = subprocess.run(
-                [sys.executable, "-m", "pip", "install", "--upgrade", "--force-reinstall", install_spec],
+                [
+                    sys.executable,
+                    "-m",
+                    "pip",
+                    "install",
+                    "--upgrade",
+                    "--force-reinstall",
+                    "--no-deps",
+                    install_spec,
+                ],
                 check=False,
                 capture_output=True,
                 text=True,
@@ -1286,18 +1295,24 @@ def _install_alphasift(config: Config) -> Dict[str, Any]:
         except Exception as exc:
             raise HTTPException(
                 status_code=424,
-                detail={"error": "alphasift_install_failed", "message": f"修复安装 AlphaSift 失败：{exc}"},
+                detail={
+                    "error": "alphasift_install_failed",
+                    "message": f"修复安装 AlphaSift 失败：{exc}",
+                    "diagnostics": {"pip_error": _compact_pip_output(str(exc))},
+                },
             ) from exc
 
         if completed.returncode != 0:
-            stderr = (completed.stderr or "").strip()
-            stdout = (completed.stdout or "").strip()
-            detail = stderr or stdout or f"pip exited with code {completed.returncode}"
+            detail = _format_pip_install_failure(completed)
             raise HTTPException(
                 status_code=424,
                 detail={
                     "error": "alphasift_install_failed",
                     "message": f"修复安装 AlphaSift 失败：{detail}",
+                    "diagnostics": {
+                        "pip_exit_code": str(completed.returncode),
+                        "pip_error": detail,
+                    },
                 },
             )
 
@@ -1341,6 +1356,24 @@ def _validate_install_spec(raw_install_spec: str) -> str:
         )
 
     return install_spec
+
+
+def _format_pip_install_failure(completed: subprocess.CompletedProcess) -> str:
+    output = _compact_pip_output((completed.stderr or "").strip() or (completed.stdout or "").strip())
+    if output:
+        return f"pip exited with code {completed.returncode}: {output}"
+    return f"pip exited with code {completed.returncode}"
+
+
+def _compact_pip_output(output: str, max_lines: int = 12, max_chars: int = 1800) -> str:
+    lines = [line.strip() for line in (output or "").splitlines() if line.strip()]
+    if lines:
+        compact = "\n".join(lines[-max_lines:])
+    else:
+        compact = (output or "").strip()
+    if len(compact) > max_chars:
+        compact = "..." + compact[-max_chars:]
+    return compact
 
 
 def _ensure_alphasift_enabled(config: Config) -> None:

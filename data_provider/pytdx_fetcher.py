@@ -42,7 +42,7 @@ import os
 
 logger = logging.getLogger(__name__)
 
-_PYTDX_CONNECTION_COOLDOWN_SECONDS = 15.0
+_PYTDX_CONNECTION_COOLDOWN_SECONDS = 300.0
 
 
 def _parse_hosts_from_env() -> Optional[List[Tuple[str, int]]]:

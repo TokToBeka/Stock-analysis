@@ -41,6 +41,30 @@ class _FallbackNameFetcher:
         return self.return_name
 
 
+class _PytdxNameFetcher:
+    name = "PytdxFetcher"
+    priority = 2
+
+    def __init__(self):
+        self.calls = []
+
+    def get_stock_name(self, stock_code):
+        self.calls.append(stock_code)
+        raise AssertionError("lightweight stock-name lookup should not probe Pytdx")
+
+
+class _BaostockNameFetcher:
+    name = "BaostockFetcher"
+    priority = 3
+
+    def __init__(self):
+        self.calls = []
+
+    def get_stock_name(self, stock_code):
+        self.calls.append(stock_code)
+        raise AssertionError("lightweight stock-name lookup should not probe Baostock")
+
+
 class _ThreadUnsafeStockListFetcher:
     name = "ThreadUnsafeStockListFetcher"
 
@@ -266,14 +290,32 @@ class TestPrefetchStockNames(unittest.TestCase):
                 return None
 
         with patch.object(pytdx, "_get_pytdx", return_value=_FakeApi):
-            first = manager.get_stock_name("159559", allow_realtime=False)
-            second = manager.get_stock_name("159560", allow_realtime=False)
+            manager.get_realtime_quote = MagicMock(return_value=None)
+            first = manager.get_stock_name("159559", allow_realtime=True)
+            second = manager.get_stock_name("159560", allow_realtime=True)
 
         self.assertEqual(first, "创业板人工智能ETF")
         self.assertEqual(second, "创业板人工智能ETF")
         self.assertEqual(fallback.calls, ["159559", "159560"])
         self.assertEqual(len(instances), 1)
         self.assertEqual(instances[0].connect_calls, 1)
+
+    def test_lightweight_stock_name_lookup_skips_pytdx_probe(self):
+        pytdx = _PytdxNameFetcher()
+        baostock = _BaostockNameFetcher()
+        fallback = _FallbackNameFetcher("中证机器人ETF")
+        manager = DataFetcherManager(fetchers=[pytdx, baostock, fallback])
+        manager.get_realtime_quote = MagicMock()
+
+        with patch.dict("data_provider.base.STOCK_NAME_MAP", {}, clear=True):
+            with patch("data_provider.base.get_index_stock_name", return_value=None):
+                name = manager.get_stock_name("562500", allow_realtime=False)
+
+        self.assertEqual(name, "中证机器人ETF")
+        self.assertEqual(pytdx.calls, [])
+        self.assertEqual(baostock.calls, [])
+        self.assertEqual(fallback.calls, ["562500"])
+        manager.get_realtime_quote.assert_not_called()
 
     def test_batch_get_stock_names_serializes_shared_fetcher_access(self):
         manager = DataFetcherManager.__new__(DataFetcherManager)

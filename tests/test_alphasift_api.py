@@ -1667,7 +1667,36 @@ class AlphaSiftOpportunitiesApiTestCase(unittest.TestCase):
         install_command = run_mock.call_args.args[0]
         self.assertIn("--upgrade", install_command)
         self.assertIn("--force-reinstall", install_command)
+        self.assertIn("--no-deps", install_command)
         self.assertIn(DEFAULT_ALPHASIFT_TEST_SPEC, install_command)
+
+    def test_install_failure_returns_concise_pip_diagnostics(self) -> None:
+        config = self._config(enabled=True)
+        completed = SimpleNamespace(
+            returncode=1,
+            stdout="",
+            stderr="\n".join([
+                "Collecting git+https://github.com/ZhuLinsen/alphasift.git",
+                "Cloning into temp",
+                "fatal: unable to access 'https://github.com/ZhuLinsen/alphasift.git/'",
+            ]),
+        )
+
+        with (
+            patch.dict(os.environ, {"DSA_DESKTOP_MODE": "true"}, clear=False),
+            patch("src.services.alphasift_service._is_alphasift_available", return_value=False),
+            patch("src.services.alphasift_service.subprocess.run", return_value=completed),
+        ):
+            with self.assertRaises(HTTPException) as caught:
+                alphasift_endpoint.alphasift_install(request=self._request(), config=config)
+
+        detail = caught.exception.detail
+        self.assertEqual(caught.exception.status_code, 424)
+        self.assertEqual(detail["error"], "alphasift_install_failed")
+        self.assertIn("pip exited with code 1", detail["message"])
+        self.assertIn("fatal: unable to access", detail["message"])
+        self.assertIn("pip_exit_code", detail["diagnostics"])
+        self.assertEqual(detail["diagnostics"]["pip_exit_code"], "1")
 
     def test_install_rejects_when_alphasift_adapter_reports_unavailable(self) -> None:
         config = self._config(enabled=True)

@@ -580,6 +580,7 @@ class DataFetcherManager:
         "AkshareFetcher": {"cn", "hk"},
         "TushareFetcher": {"cn", "hk"},
         "PytdxFetcher": {"cn"},
+        "AstockdataFetcher": {"cn"},
         "BaostockFetcher": {"cn"},
         "YfinanceFetcher": {"cn", "hk", "us"},
         "LongbridgeFetcher": {"hk", "us"},
@@ -587,6 +588,7 @@ class DataFetcherManager:
         "AlphaVantageFetcher": {"us"},
     }
     _daily_source_health = CircuitBreaker(failure_threshold=3, cooldown_seconds=300.0)
+    _HEAVY_STOCK_NAME_FETCHERS = {"PytdxFetcher", "BaostockFetcher"}
 
     def __init__(self, fetchers: Optional[List[BaseFetcher]] = None):
         """
@@ -1097,8 +1099,9 @@ class DataFetcherManager:
           0. EfinanceFetcher (Priority 0) - 最高优先级
           1. AkshareFetcher (Priority 1)
           2. PytdxFetcher (Priority 2) - 通达信
-          3. BaostockFetcher (Priority 3)
-          4. YfinanceFetcher (Priority 4)
+          3. AstockdataFetcher (Priority 3) - a-stock-data V3.1（mootdx+腾讯+东财等13数据源）
+          4. BaostockFetcher (Priority 3)
+          5. YfinanceFetcher (Priority 4)
         """
         from src.config import get_config
         from .efinance_fetcher import EfinanceFetcher
@@ -1106,6 +1109,7 @@ class DataFetcherManager:
         from .akshare_fetcher import AkshareFetcher
         from .tushare_fetcher import TushareFetcher
         from .pytdx_fetcher import PytdxFetcher
+        from .astockdata import AstockdataFetcher
         from .baostock_fetcher import BaostockFetcher
         from .yfinance_fetcher import YfinanceFetcher
         from .longbridge_fetcher import LongbridgeFetcher
@@ -1115,6 +1119,7 @@ class DataFetcherManager:
         tencent = TencentFetcher()
         akshare = AkshareFetcher()
         pytdx = PytdxFetcher()      # 通达信数据源（可配 PYTDX_HOST/PYTDX_PORT）
+        astockdata = AstockdataFetcher()  # a-stock-data V3.1 直连 HTTP/TCP（mootdx+腾讯+东财等13数据源）
         baostock = BaostockFetcher()
         yfinance = YfinanceFetcher()
         optional_fetchers: List[BaseFetcher] = []
@@ -1152,6 +1157,7 @@ class DataFetcherManager:
                 tencent,
                 akshare,
                 pytdx,
+                astockdata,
                 baostock,
                 yfinance,
                 *optional_fetchers,
@@ -1222,6 +1228,28 @@ class DataFetcherManager:
         if is_hk:
             fetchers = self._filter_daily_fetchers_for_market(fetchers, "hk")
         fetchers = self._filter_fetchers_by_capability(fetchers, capability="daily_data")
+
+        # ETF 优先路由：PytdxFetcher 的 TDX TCP 连接对 ETF 几乎必定失败
+        # （每股 ~35s 超时），将 AstockdataFetcher 提前到 PytdxFetcher 之前。
+        # AstockdataFetcher 的 baidu_kline 纯 HTTP 路径对 ETF 成功率最高。
+        if not is_us and not is_hk and _is_etf_code(stock_code):
+            astockdata_idx = None
+            pytdx_idx = None
+            for i, f in enumerate(fetchers):
+                if f.name == "AstockdataFetcher" and astockdata_idx is None:
+                    astockdata_idx = i
+                if f.name == "PytdxFetcher" and pytdx_idx is None:
+                    pytdx_idx = i
+            if astockdata_idx is not None and pytdx_idx is not None and astockdata_idx > pytdx_idx:
+                astockdata_fetcher = self._get_fetcher_by_name("AstockdataFetcher")
+                if astockdata_fetcher is not None:
+                    fetchers = list(fetchers)
+                    fetchers.pop(astockdata_idx)
+                    fetchers.insert(pytdx_idx, astockdata_fetcher)
+                    logger.debug(
+                        "[ETF优先] %s: AstockdataFetcher 已提前到 PytdxFetcher 之前", stock_code
+                    )
+
         total_fetchers = len(fetchers)
 
         if total_fetchers == 0:
@@ -1698,7 +1726,13 @@ class DataFetcherManager:
             for source in config.realtime_source_priority.split(',')
             if source.strip()
         ]
-        
+
+        # ETF: efinance 对 ETF 实时行情更可靠（单 ETF 查询，非全量 ak.fund_etf_spot_em()），
+        # 优先尝试 efinance 避免 tencent/akshare_sina 反复走 AkshareFetcher 全量拉取而失败
+        if _is_etf_code(stock_code) and "efinance" in source_priority:
+            source_priority.remove("efinance")
+            source_priority.insert(0, "efinance")
+
         errors = []
         failed_sources: List[str] = []
         # primary_quote holds the first successful result; we may supplement
@@ -2007,6 +2041,13 @@ class DataFetcherManager:
             logger.debug(f"[筹码分布] 功能已禁用，跳过 {stock_code}")
             return None
 
+        # ETF/指数没有筹码概念（无流通盘股东结构），直接短路避免无效遍历。
+        # 此前每股 ETF 会依次尝试 Akshare→Astockdata→Pytdx，Pytdx 每次 ~35s
+        # 超时才明确失败，多只 ETF 造成数百秒无效阻塞。
+        if _is_etf_code(stock_code):
+            logger.debug(f"[筹码分布] {stock_code} 是 ETF，无筹码分布数据，跳过")
+            return None
+
         circuit_breaker = get_chip_circuit_breaker()
 
         candidate_fetchers = []
@@ -2143,6 +2184,9 @@ class DataFetcherManager:
         _US_CAPABLE_FETCHERS = {"YfinanceFetcher", "LongbridgeFetcher", "FinnhubFetcher", "AlphaVantageFetcher"}
         for fetcher in self._get_fetchers_snapshot():
             if not hasattr(fetcher, 'get_stock_name'):
+                continue
+            if not allow_realtime and fetcher.name in self._HEAVY_STOCK_NAME_FETCHERS:
+                logger.debug("[股票名称] 轻量查询跳过 %s，避免连接探测阻塞: %s", fetcher.name, stock_code)
                 continue
             if is_us and fetcher.name not in _US_CAPABLE_FETCHERS:
                 continue

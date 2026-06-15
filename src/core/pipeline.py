@@ -43,7 +43,7 @@ from src.report_language import (
     localize_trend_prediction,
     normalize_report_language,
 )
-from src.search_service import SearchService
+from src.search_service import SearchResponse, SearchResult, SearchService
 from src.analysis_context_pack_prompt import format_analysis_context_pack_prompt_section
 from src.analysis_context_pack_overview import render_analysis_context_pack_overview
 from src.market_phase_summary import MARKET_PHASE_SUMMARY_KEY, render_market_phase_summary
@@ -515,6 +515,21 @@ class StockAnalysisPipeline:
                         logger.warning(f"{stock_name}({code}) 保存新闻情报失败: {e}")
             else:
                 logger.info(f"{stock_name}({code}) 搜索服务不可用，跳过情报搜索")
+
+            if not news_result_count:
+                fallback_context, fallback_count = self._save_astockdata_news_fallback(
+                    code=code,
+                    stock_name=stock_name,
+                    query_id=query_id,
+                    max_results=5,
+                )
+                if fallback_context:
+                    news_context = (
+                        f"{news_context}\n\n{fallback_context}"
+                        if news_context
+                        else fallback_context
+                    )
+                    news_result_count = (news_result_count or 0) + fallback_count
 
             # Step 4.5: Social sentiment intelligence (US stocks only)
             if self.social_sentiment_service is not None and self.social_sentiment_service.is_available and is_us_stock_code(code):
@@ -2140,6 +2155,123 @@ class StockAnalysisPipeline:
                 exc,
                 exc_info=True,
             )
+
+    def _get_astockdata_news_fetcher(self) -> Any:
+        getter = getattr(self.fetcher_manager, "_get_fetcher_by_name", None)
+        if callable(getter):
+            try:
+                fetcher = getter("AstockdataFetcher", capability="stock_news")
+                if fetcher is not None and callable(getattr(fetcher, "get_stock_news", None)):
+                    return fetcher
+            except Exception as exc:
+                logger.debug("AstockdataFetcher availability lookup failed: %s", exc)
+
+        snapshot_getter = getattr(self.fetcher_manager, "_get_fetchers_snapshot", None)
+        if callable(snapshot_getter):
+            try:
+                for fetcher in snapshot_getter():
+                    if (
+                        getattr(fetcher, "name", "") == "AstockdataFetcher"
+                        and callable(getattr(fetcher, "get_stock_news", None))
+                    ):
+                        return fetcher
+            except Exception as exc:
+                logger.debug("AstockdataFetcher snapshot lookup failed: %s", exc)
+        return None
+
+    def _build_astockdata_news_response(
+        self,
+        code: str,
+        stock_name: str,
+        rows: List[Dict[str, Any]],
+        max_results: int,
+    ) -> Optional[SearchResponse]:
+        results: List[SearchResult] = []
+        for row in rows[:max_results]:
+            title = str(row.get("title") or "").strip()
+            url = str(row.get("url") or "").strip()
+            if not title and not url:
+                continue
+            snippet = str(
+                row.get("content")
+                or row.get("summary")
+                or row.get("brief")
+                or ""
+            ).strip()
+            source = str(row.get("source") or "a-stock-data").strip()
+            published_date = str(row.get("time") or row.get("date") or "").strip() or None
+            results.append(
+                SearchResult(
+                    title=title or url,
+                    snippet=snippet,
+                    url=url,
+                    source=source,
+                    published_date=published_date,
+                    relevance_score=70,
+                    relevance_category="latest_news",
+                    relevance_reasons=["a-stock-data Eastmoney stock news fallback"],
+                )
+            )
+
+        if not results:
+            return None
+
+        return SearchResponse(
+            query=f"{stock_name} {code} a-stock-data 个股资讯",
+            results=results,
+            provider="astockdata",
+            success=True,
+        )
+
+    def _save_astockdata_news_fallback(
+        self,
+        code: str,
+        stock_name: str,
+        query_id: Optional[str],
+        max_results: int = 5,
+    ) -> Tuple[Optional[str], int]:
+        normalized_code = normalize_stock_code(code)
+        if is_us_stock_code(normalized_code) or not normalized_code.isdigit() or len(normalized_code) != 6:
+            return None, 0
+
+        fetcher = self._get_astockdata_news_fetcher()
+        if fetcher is None:
+            return None, 0
+
+        try:
+            rows = fetcher.get_stock_news(normalized_code, page_size=max_results)
+        except Exception as exc:
+            logger.warning("%s(%s) a-stock-data 新闻获取失败: %s", stock_name, normalized_code, exc)
+            return None, 0
+
+        response = self._build_astockdata_news_response(
+            code=normalized_code,
+            stock_name=stock_name,
+            rows=rows or [],
+            max_results=max_results,
+        )
+        if response is None:
+            return None, 0
+
+        try:
+            self.db.save_news_intel(
+                code=normalized_code,
+                name=stock_name,
+                dimension="latest_news",
+                query=response.query,
+                response=response,
+                query_context=self._build_query_context(query_id=query_id),
+            )
+            logger.info(
+                "%s(%s) a-stock-data 新闻已保存 %s 条",
+                stock_name,
+                normalized_code,
+                len(response.results),
+            )
+        except Exception as exc:
+            logger.warning("%s(%s) 保存 a-stock-data 新闻失败: %s", stock_name, normalized_code, exc)
+
+        return response.to_context(max_results=max_results), len(response.results)
 
     @staticmethod
     def _build_notification_run_snapshot(

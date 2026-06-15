@@ -1188,13 +1188,22 @@ def _provider_component(
                 None,
             ),
         }
+        failed_names = list(dict.fromkeys(
+            run.get("provider") or "unknown" for run in failures
+        ))
+        if failed_names:
+            details["failed_providers"] = failed_names
+
         details = {key: value for key, value in details.items() if value is not None}
         if failures:
+            failed_hint = "/".join(failed_names[:3])
+            if len(failed_names) > 3:
+                failed_hint += f"等{len(failed_names)}个"
             return _component(
                 key,
                 label,
                 "degraded",
-                f"{label}{provider} 成功，前置数据源失败后已继续",
+                f"{label}{provider} 成功，{failed_hint} 失败后已继续",
                 details,
             )
         return _component(
